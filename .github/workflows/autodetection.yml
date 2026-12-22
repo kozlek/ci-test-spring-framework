@@ -1,0 +1,101 @@
+name: does extension autodetection slow the tests
+
+on:
+  workflow_dispatch:
+
+jobs:
+  autodetection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TASKS: ":spring-context:test :spring-web:test :spring-orm:test"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: liberica
+          java-version: "25"
+      - uses: Mergifyio/setup-cli@v1
+        with:
+          mergify_cli_version: "2026.12.25"
+      - name: Write the init scripts
+        run: |
+          cat > "$RUNNER_TEMP/cases.py" <<'EOF'
+          import pathlib, xml.etree.ElementTree as ElementTree
+          sums = []
+          for module in ("spring-context", "spring-web", "spring-orm"):
+              total = sum(
+                  float(case.get("time", 0))
+                  for path in pathlib.Path(module).glob("build/test-results/test/TEST-*.xml")
+                  for case in ElementTree.parse(path).iter("testcase")
+              )
+              sums.append(f"{module} {total:.0f} s")
+          print(", ".join(sums))
+          EOF
+          cat > "$RUNNER_TEMP/autodetection.init.gradle" <<'EOF'
+          gradle.taskGraph.whenReady { graph ->
+              graph.allTasks.each { task ->
+                  if (task instanceof Test && task.options instanceof org.gradle.api.tasks.testing.junitplatform.JUnitPlatformOptions) {
+                      task.systemProperty 'junit.jupiter.extensions.autodetection.enabled', 'true'
+                  }
+              }
+          }
+          EOF
+          cat > "$RUNNER_TEMP/classpath.init.gradle" <<'EOF'
+          gradle.taskGraph.whenReady { graph ->
+              graph.allTasks.each { task ->
+                  if (task instanceof Test) {
+                      new File(System.getenv('RUNNER_TEMP'), 'classpath' + task.path.replace(':', '_') + '.txt').text = task.classpath.files.join('\n')
+                  }
+              }
+          }
+          EOF
+      - name: List the extensions and listeners the test classpaths register
+        run: |
+          # shellcheck disable=SC2086
+          ./gradlew --no-daemon $TASKS --dry-run --init-script "$RUNNER_TEMP/classpath.init.gradle" > /dev/null
+          for list in "$RUNNER_TEMP"/classpath_*.txt; do
+            echo "== $(basename "$list" .txt)"
+            while read -r entry; do
+              for service in org.junit.jupiter.api.extension.Extension org.junit.platform.launcher.TestExecutionListener org.junit.platform.launcher.LauncherSessionListener org.junit.platform.launcher.PostDiscoveryFilter; do
+                if [ -d "$entry" ]; then
+                  found=$(cat "$entry/META-INF/services/$service" 2>/dev/null | grep -v '^\s*#' | grep -v '^\s*$')
+                else
+                  found=$(unzip -p "$entry" "META-INF/services/$service" 2>/dev/null | grep -v '^\s*#' | grep -v '^\s*$')
+                fi
+                [ -n "$found" ] && echo "$(basename "$entry") $service: ${found//$'\n'/ }"
+              done
+            done < "$list"
+          done
+      - name: Warm up, untimed
+        run: |
+          # shellcheck disable=SC2086
+          ./gradlew --no-daemon $TASKS --no-build-cache
+      - name: Time the three ways, twice each
+        run: |
+          set +e
+          i=0
+          for way in as-is autodetection mergify mergify autodetection as-is; do
+            i=$((i + 1))
+            find . -type d -path '*/build/test-results' -prune -exec rm -rf {} +
+            # shellcheck disable=SC2206
+            command=(./gradlew --no-daemon $TASKS --no-build-cache)
+            case "$way" in
+              as-is) run=("${command[@]}") ;;
+              autodetection) run=("${command[@]}" --init-script "$RUNNER_TEMP/autodetection.init.gradle") ;;
+              mergify) run=(mergify ci test -- "${command[@]}") ;;
+            esac
+            echo "::group::run $i, $way"
+            start=$(date +%s.%N)
+            "${run[@]}"
+            status=$?
+            end=$(date +%s.%N)
+            echo "::endgroup::"
+            step=$(python3 -c "print(f'{$end - $start:.0f}')")
+            echo "run $i, $way: step $step s, exit $status, cases $(python3 "$RUNNER_TEMP/cases.py")"
+          done
