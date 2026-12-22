@@ -1,0 +1,58 @@
+name: as is and through mergify on one runner
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  alternate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: liberica
+          java-version: "25"
+      - uses: Mergifyio/setup-cli@v1
+        with:
+          mergify_cli_version: "2026.12.25"
+      - name: Warm up, untimed
+        run: |
+          ./gradlew --no-daemon check --no-build-cache
+      - name: Run the tests as is and through mergify, three times each
+        run: |
+          set +e
+          command=(./gradlew --no-daemon check --no-build-cache)
+          rows=()
+          failed=0
+          i=0
+          for way in as-is mergify mergify as-is as-is mergify; do
+            i=$((i + 1))
+            # Gradle reruns a test task whose results are gone; the compiled classes stay up to date.
+            find . -type d -path '*/build/test-results' -prune -exec rm -rf {} +
+            if [ "$way" = mergify ]; then run=(mergify ci test -- "${command[@]}"); else run=("${command[@]}"); fi
+            echo "::group::run $i, $way"
+            start=$(date +%s.%N)
+            "${run[@]}"
+            status=$?
+            end=$(date +%s.%N)
+            echo "::endgroup::"
+            tests=$(python3 -c 'import pathlib, xml.etree.ElementTree as E; print(sum(1 for p in pathlib.Path(".").glob("**/build/test-results/**/TEST-*.xml") for _ in E.parse(p).iter("testcase")))')
+            step=$(python3 -c "print(f'{$end - $start:.0f}')")
+            rows+=("| $i | $way | $step s | $tests | $status |")
+            echo "run $i, $way: step $step s, $tests tests, exit $status"
+            [ "$status" = 0 ] || failed=1
+          done
+          {
+            echo "| Run | Way | Step | Tests | Exit |"
+            echo "| -- | -- | -- | -- | -- |"
+            printf '%s\n' "${rows[@]}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $failed
