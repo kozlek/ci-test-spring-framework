@@ -1,0 +1,62 @@
+name: where mergify's time goes in Gradle
+
+on:
+  workflow_dispatch:
+
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: liberica
+          java-version: "25"
+      - uses: Mergifyio/setup-cli@v1
+        with:
+          mergify_cli_version: "2026.12.25"
+      - name: Warm up, untimed
+        run: |
+          ./gradlew --no-daemon check --no-build-cache
+      - name: Time configuration alone, three times each way
+        run: |
+          set +e
+          for way in as-is mergify mergify as-is as-is mergify; do
+            if [ "$way" = mergify ]; then run=(mergify ci test -- ./gradlew --no-daemon help); else run=(./gradlew --no-daemon help); fi
+            start=$(date +%s.%N)
+            "${run[@]}" > /dev/null 2>&1
+            end=$(date +%s.%N)
+            python3 -c "print(f'help, $way: {$end - $start:.1f} s')"
+          done
+      - name: Profile the tests as is and through mergify, twice each
+        run: |
+          set +e
+          command=(./gradlew --no-daemon check --no-build-cache --profile)
+          i=0
+          for way in as-is mergify mergify as-is; do
+            i=$((i + 1))
+            find . -type d \( -path '*/build/test-results' -o -path '*/build/reports/profile' \) -prune -exec rm -rf {} +
+            if [ "$way" = mergify ]; then run=(mergify ci test -- "${command[@]}"); else run=("${command[@]}"); fi
+            echo "::group::run $i, $way"
+            start=$(date +%s.%N)
+            "${run[@]}"
+            status=$?
+            end=$(date +%s.%N)
+            echo "::endgroup::"
+            mkdir -p "$RUNNER_TEMP/profiles/run-$i-$way"
+            cp build/reports/profile/*.html "$RUNNER_TEMP/profiles/run-$i-$way/"
+            find . -path '*/build/test-results/*/TEST-*.xml' -not -path './node_modules/*' -print0 \
+              | tar --null -czf "$RUNNER_TEMP/profiles/run-$i-$way/test-results.tgz" -T -
+            python3 -c "print(f'run $i, $way: step {$end - $start:.0f} s, exit $status')"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: profiles
+          path: ${{ runner.temp }}/profiles
