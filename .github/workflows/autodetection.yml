@@ -57,6 +57,7 @@ jobs:
           EOF
       - name: List the extensions and listeners the test classpaths register
         run: |
+          set +e
           # shellcheck disable=SC2086
           ./gradlew --no-daemon $TASKS --dry-run --init-script "$RUNNER_TEMP/classpath.init.gradle" > /dev/null
           for list in "$RUNNER_TEMP"/classpath_*.txt; do
@@ -68,7 +69,7 @@ jobs:
                 else
                   found=$(unzip -p "$entry" "META-INF/services/$service" 2>/dev/null | grep -v '^\s*#' | grep -v '^\s*$')
                 fi
-                [ -n "$found" ] && echo "$(basename "$entry") $service: ${found//$'\n'/ }"
+                if [ -n "$found" ]; then echo "$(basename "$entry") $service: ${found//$'\n'/ }"; fi
               done
             done < "$list"
           done
