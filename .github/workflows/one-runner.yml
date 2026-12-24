@@ -22,7 +22,7 @@ jobs:
           java-version: "25"
       - uses: Mergifyio/setup-cli@v1
         with:
-          mergify_cli_version: "2026.12.28"
+          mergify_cli_version: "2026.12.29"
       - name: Warm up, untimed
         run: |
           ./gradlew --no-daemon check --no-build-cache
@@ -45,7 +45,7 @@ jobs:
             end=$(date +%s.%N)
             echo "::endgroup::"
             tests=$(python3 -c 'import pathlib, xml.etree.ElementTree as E; print(sum(1 for p in pathlib.Path(".").glob("**/build/test-results/**/TEST-*.xml") for _ in E.parse(p).iter("testcase")))')
-            step=$(python3 -c "print(f'{$end - $start:.0f}')")
+            step=$(python3 -c "print(f'{$end - $start:.2f}')")
             rows+=("| $i | $way | $step s | $tests | $status |")
             echo "run $i, $way: step $step s, $tests tests, exit $status"
             [ "$status" = 0 ] || failed=1
