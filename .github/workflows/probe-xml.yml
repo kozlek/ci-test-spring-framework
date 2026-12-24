@@ -33,7 +33,7 @@ jobs:
                       jupiter += 1; jupiter_skipped += skipped
                   else:
                       other += 1; other_skipped += skipped
-                      classes[case.get("classname", "").rsplit(".", 2)[-2]] += 1
+                      classes[case.get("classname", "").rpartition(".")[0] or case.get("classname", "")] += 1
           print(f"spring-test: {jupiter + other} cases, {jupiter} named with parentheses ({jupiter_skipped} skipped), {other} without ({other_skipped} skipped)")
           for package, count in classes.most_common(30):
               print(f"  without parentheses in {package}: {count}")
