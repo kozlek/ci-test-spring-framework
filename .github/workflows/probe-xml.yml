@@ -1,0 +1,40 @@
+name: probe spring-test's engines
+
+on:
+  push:
+    branches: [probe-xml]
+
+jobs:
+  spring-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: liberica
+          java-version: "25"
+      - name: Run spring-test's tests
+        run: ./gradlew --no-daemon :spring-test:test --no-build-cache
+      - name: Split the reports by engine
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import collections, pathlib, xml.etree.ElementTree as ElementTree
+          jupiter = other = jupiter_skipped = other_skipped = 0
+          classes = collections.Counter()
+          for path in pathlib.Path("spring-test/build/test-results").glob("**/TEST-*.xml"):
+              for case in ElementTree.parse(path).iter("testcase"):
+                  skipped = case.find("skipped") is not None
+                  if "(" in case.get("name", ""):
+                      jupiter += 1; jupiter_skipped += skipped
+                  else:
+                      other += 1; other_skipped += skipped
+                      classes[case.get("classname", "").rsplit(".", 2)[-2]] += 1
+          print(f"spring-test: {jupiter + other} cases, {jupiter} named with parentheses ({jupiter_skipped} skipped), {other} without ({other_skipped} skipped)")
+          for package, count in classes.most_common(30):
+              print(f"  without parentheses in {package}: {count}")
+          PY
